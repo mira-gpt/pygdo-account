@@ -38,35 +38,43 @@ class set_cli(Method):
             if gdt.has_tooltip():
                 tooltip = f" ({gdt.get_tooltip_text()})"
             return self.reply('msg_print_cli_setting', (gdt.get_name(), Render.italic(gdt.render_val(), mode), tooltip, gdt.render_suggestion()))
-        else:
-            if gdt.is_writable():
-                gdt.reset_error()
-                if isinstance(gdt, GDT_Date) and not gdt.filter_date(value):
-                    return self.err('err_cli_invalid_date')
-                old = gdt.render_val()
-                old_value = gdt.get_val()
-                is_object = isinstance(gdt, WithObject)
-                if is_object:
-                    # Object validation resolves the field's current value,
-                    # not the argument passed to validate().
-                    gdt.val(value)
-                valid = gdt.validate(value)
-                if valid and is_object and gdt.get_value() is None:
-                    gdt.error('err_invalid_choice_no_suggestions')
-                    valid = False
-                if not valid:
-                    error = gdt.render_error()
-                    if is_object:
-                        gdt.val(old_value)
-                    return self.err('err_param', (key, error))
-                if isinstance(gdt, GDT_Select):
-                    value = gdt.to_val(gdt.get_value())
-                if is_object:
-                    gdt.val(old_value)
-                user.save_setting(key, value)
-                if is_object:
-                    gdt.val(value)
-                new = user.get_setting_val(key)
-                return self.reply('msg_set_cli_setting', (key, Render.italic(old, mode), Render.italic(new, mode)))
-            else:
-                return self.err('err_not_writable')
+        old = gdt.render_val()
+        try:
+            new = save_user_setting(user, key, gdt, value)
+        except SettingError as error:
+            return self.err(*error.args)
+        return self.reply('msg_set_cli_setting', (key, Render.italic(old, mode), Render.italic(new, mode)))
+
+
+class SettingError(ValueError):
+    pass
+
+
+def save_user_setting(user, key, gdt, value):
+    """Common write path for $set and authenticated settings clients."""
+    if not gdt.is_writable():
+        raise SettingError('err_not_writable')
+    gdt.reset_error()
+    if isinstance(gdt, GDT_Date) and not gdt.filter_date(value):
+        raise SettingError('err_cli_invalid_date')
+    old_value = gdt.get_val()
+    is_object = isinstance(gdt, WithObject)
+    if is_object:
+        # Object validation resolves the field's current value.
+        gdt.val(value)
+    try:
+        valid = gdt.validate(value)
+        if valid and is_object and gdt.get_value() is None:
+            gdt.error('err_invalid_choice_no_suggestions')
+            valid = False
+        if not valid:
+            raise SettingError('err_param', (key, gdt.render_error()))
+        if isinstance(gdt, GDT_Select):
+            value = gdt.to_val(gdt.get_value())
+    finally:
+        if is_object:
+            gdt.val(old_value)
+    user.save_setting(key, value)
+    if is_object:
+        gdt.val(value)
+    return user.get_setting_val(key)
